@@ -26,6 +26,9 @@ router.patch('/product-orders/:id/status', paymentsController.updateProductOrder
 // Rastrear pedido por código QR
 router.get('/track-order/:trackingCode', paymentsController.trackOrder);
 
+// Resumen de compra después de checkout
+router.get('/checkout-session/:sessionId', paymentsController.getCheckoutSessionSummary);
+
 // Eliminar cita pagada
 router.delete('/paid-booking/:id', paymentsController.deletePaidBooking);
 

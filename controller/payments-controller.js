@@ -2,6 +2,11 @@ const { pool } = require('../database');
 const { v4: uuidv4 } = require('uuid');
 const { sendBookingConfirmation, sendProductOrderConfirmation, sendProductOrderAlert } = require('./email-controller');
 
+const getCheckoutRedirectUrl = (pathWithQuery) => {
+    const baseUrl = (process.env.CLIENT_URL || '').replace(/\/$/, '');
+    return `${baseUrl}/#${pathWithQuery}`;
+};
+
 // Verificar si Stripe está configurado
 let stripe;
 let stripeConfigured = false;
@@ -33,6 +38,100 @@ try {
 }
 
 const paymentsController = {
+    getServicePricing(serviceType, serviceId, serviceVariant) {
+        return new Promise((resolve, reject) => {
+            let query = '';
+            let variantColumns = {};
+
+            switch (serviceType) {
+                case 'masaje':
+                    query = `
+                        SELECT
+                            precio_masaje,
+                            precio_masajePareja,
+                            precio_masajeLargo,
+                            precio_masajeLargoPareja,
+                            0 AS allows_extra,
+                            NULL AS extra_label,
+                            0 AS extra_price
+                        FROM masajes
+                        WHERE id_masaje = ?
+                    `;
+                    variantColumns = {
+                        normal: 'precio_masaje',
+                        pareja: 'precio_masajePareja',
+                        largo: 'precio_masajeLargo',
+                        largoPareja: 'precio_masajeLargoPareja'
+                    };
+                    break;
+                case 'ritual':
+                    query = `
+                        SELECT
+                            precio_ritual,
+                            precio_ritualPareja,
+                            0 AS allows_extra,
+                            NULL AS extra_label,
+                            0 AS extra_price
+                        FROM rituales
+                        WHERE id_ritual = ?
+                    `;
+                    variantColumns = {
+                        normal: 'precio_ritual',
+                        pareja: 'precio_ritualPareja'
+                    };
+                    break;
+                case 'facial':
+                    query = `
+                        SELECT
+                            precio_ritualFacial,
+                            precio_ritualFacialPareja,
+                            allows_extra,
+                            extra_label,
+                            extra_price
+                        FROM ritual_facial
+                        WHERE id_ritualFacial = ?
+                    `;
+                    variantColumns = {
+                        normal: 'precio_ritualFacial',
+                        pareja: 'precio_ritualFacialPareja'
+                    };
+                    break;
+                default:
+                    return reject(new Error('Tipo de servicio no válido'));
+            }
+
+            pool.query(query, [serviceId], (err, results) => {
+                if (err) {
+                    return reject(err);
+                }
+
+                if (!results || results.length === 0) {
+                    return reject(new Error('Servicio no encontrado'));
+                }
+
+                const service = results[0];
+                const priceColumn = variantColumns[serviceVariant];
+
+                if (!priceColumn) {
+                    return reject(new Error('Variante de servicio no válida'));
+                }
+
+                const baseAmount = Number(service[priceColumn] || 0);
+
+                if (baseAmount <= 0) {
+                    return reject(new Error('Precio base no disponible para la variante seleccionada'));
+                }
+
+                resolve({
+                    baseAmount,
+                    allowsExtra: Boolean(service.allows_extra),
+                    extraLabel: service.extra_label || null,
+                    extraPrice: Number(service.extra_price || 0)
+                });
+            });
+        });
+    },
+
     // Función para crear sesión de pago con Stripe
     async createPaymentSession(req, res) {
         const {
@@ -44,14 +143,38 @@ const paymentsController = {
             serviceVariant,
             appointmentDate,
             totalAmount,
+            extraSelected,
             serviceName
         } = req.body;
+
+        let pricingData;
+        let computedTotalAmount;
+        let baseAmount;
+        let normalizedExtraSelected;
+        let extraAmount;
+        let extraLabel;
+
+        try {
+            pricingData = await paymentsController.getServicePricing(serviceType, serviceId, serviceVariant);
+            baseAmount = pricingData.baseAmount;
+            normalizedExtraSelected = Boolean(extraSelected) && pricingData.allowsExtra;
+            extraAmount = normalizedExtraSelected ? pricingData.extraPrice : 0;
+            extraLabel = normalizedExtraSelected ? pricingData.extraLabel : null;
+            computedTotalAmount = baseAmount + extraAmount;
+        } catch (pricingError) {
+            console.error('❌ Error calculando precio del servicio:', pricingError);
+            return res.status(400).json({ error: pricingError.message || 'No se pudo calcular el precio del servicio' });
+        }
 
         console.log('🔧 Creando sesión de pago:', {
             customerName,
             serviceName,
             serviceVariant,
-            totalAmount,
+            frontendTotalAmount: totalAmount,
+            computedTotalAmount,
+            baseAmount,
+            normalizedExtraSelected,
+            extraAmount,
             stripeConfigured
         });
 
@@ -66,8 +189,9 @@ const paymentsController = {
             const query = `
                 INSERT INTO paid_bookings
                 (customer_name, customer_email, customer_phone, service_type, service_id,
-                 service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')
+                 service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
+                 extra_selected, extra_label, extra_amount, base_amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
             `;
 
             pool.query(query, [
@@ -78,9 +202,13 @@ const paymentsController = {
                     serviceId,
                     serviceVariant,
                     appointmentDate,
-                    totalAmount,
+                    computedTotalAmount,
                     'pi_test_' + uuidv4().substring(0, 24),
-                    qrCode
+                    qrCode,
+                    normalizedExtraSelected ? 1 : 0,
+                    extraLabel,
+                    extraAmount,
+                    baseAmount
                 ], async (err, result) => {
                     if (err) {
                         console.error('Error saving test booking:', err);
@@ -98,7 +226,7 @@ const paymentsController = {
                             serviceName,
                             serviceVariant,
                             appointmentDate,
-                            totalAmount
+                            totalAmount: computedTotalAmount
                         };
 
                         await sendBookingConfirmation(bookingData, qrCode);
@@ -130,13 +258,13 @@ const paymentsController = {
                             name: `${serviceName} - ${serviceVariant}`,
                             description: `Cita para ${serviceName} (${serviceVariant}) - ${appointmentDate}`,
                         },
-                        unit_amount: Math.round(totalAmount * 100), // Stripe usa centavos
+                        unit_amount: Math.round(computedTotalAmount * 100), // Stripe usa centavos
                     },
                     quantity: 1,
                 }],
                 mode: 'payment',
-                success_url: `${process.env.CLIENT_URL}/?payment=success`,
-                cancel_url: `${process.env.CLIENT_URL}/?payment=cancelled`,
+                success_url: getCheckoutRedirectUrl('/payment-success?session_id={CHECKOUT_SESSION_ID}'),
+                cancel_url: getCheckoutRedirectUrl('/payment-cancelled'),
                 metadata: {
                     customerName,
                     customerEmail,
@@ -145,7 +273,11 @@ const paymentsController = {
                     serviceId,
                     serviceVariant,
                     appointmentDate,
-                    totalAmount,
+                    totalAmount: computedTotalAmount.toString(),
+                    baseAmount: baseAmount.toString(),
+                    extraSelected: normalizedExtraSelected ? '1' : '0',
+                    extraLabel: extraLabel || '',
+                    extraAmount: extraAmount.toString(),
                     serviceName
                 }
             });
@@ -171,8 +303,9 @@ const paymentsController = {
                 const query = `
                     INSERT INTO paid_bookings
                     (customer_name, customer_email, customer_phone, service_type, service_id,
-                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')
+                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
+                     extra_selected, extra_label, extra_amount, base_amount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
                 `;
 
                     pool.query(query, [
@@ -183,9 +316,13 @@ const paymentsController = {
                         serviceId,
                         serviceVariant,
                         appointmentDate,
-                        totalAmount,
+                        computedTotalAmount,
                         'pi_test_' + uuidv4().substring(0, 24),
-                        qrCode
+                        qrCode,
+                        normalizedExtraSelected ? 1 : 0,
+                        extraLabel,
+                        extraAmount,
+                        baseAmount
                     ], async (err, result) => {
                         if (err) {
                             console.error('Error saving test booking:', err);
@@ -203,7 +340,7 @@ const paymentsController = {
                                 serviceName,
                                 serviceVariant,
                                 appointmentDate,
-                                totalAmount
+                                totalAmount: computedTotalAmount
                             };
 
                             await sendBookingConfirmation(bookingData, qrCode);
@@ -379,8 +516,8 @@ const paymentsController = {
                     }
                 ],
                 mode: 'payment',
-                success_url: `${process.env.CLIENT_URL}/?payment=success`,
-                cancel_url: `${process.env.CLIENT_URL}/?payment=cancelled`,
+                success_url: getCheckoutRedirectUrl('/payment-success?session_id={CHECKOUT_SESSION_ID}'),
+                cancel_url: getCheckoutRedirectUrl('/payment-cancelled'),
                 metadata: {
                     customerName,
                     customerEmail,
@@ -473,6 +610,76 @@ const paymentsController = {
             console.log('✅ Pedido encontrado:', results[0].id);
             res.json(results[0]);
         });
+    },
+
+    async getCheckoutSessionSummary(req, res) {
+        const { sessionId } = req.params;
+
+        if (!sessionId) {
+            return res.status(400).json({ error: 'sessionId es requerido' });
+        }
+
+        if (!stripe || !stripeConfigured) {
+            return res.status(503).json({ error: 'Stripe no está configurado en este entorno' });
+        }
+
+        try {
+            const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+            if (!session || !session.payment_intent) {
+                return res.status(404).json({ error: 'Sesión de pago no encontrada' });
+            }
+
+            const paymentIntentId = session.payment_intent;
+
+            pool.query(
+                `SELECT id, qr_code, status, service_type, service_variant, appointment_date, total_amount, base_amount, extra_selected, extra_label, extra_amount, created_at
+                 FROM paid_bookings
+                 WHERE stripe_payment_id = ?
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [paymentIntentId],
+                (bookingErr, bookingRows) => {
+                    if (bookingErr) {
+                        console.error('Error fetching booking summary:', bookingErr);
+                        return res.status(500).json({ error: 'Error obteniendo resumen de reserva' });
+                    }
+
+                    pool.query(
+                        `SELECT id, qr_code, status, total_amount, created_at
+                         FROM product_orders
+                         WHERE stripe_payment_id = ?
+                         ORDER BY created_at DESC
+                         LIMIT 1`,
+                        [paymentIntentId],
+                        (orderErr, orderRows) => {
+                            if (orderErr) {
+                                console.error('Error fetching order summary:', orderErr);
+                                return res.status(500).json({ error: 'Error obteniendo resumen de pedido' });
+                            }
+
+                            const booking = bookingRows[0] || null;
+                            const order = orderRows[0] || null;
+
+                            res.json({
+                                sessionId: session.id,
+                                paymentIntentId,
+                                customerEmail: session.customer_details?.email || session.metadata?.customerEmail || null,
+                                amountTotal: typeof session.amount_total === 'number'
+                                    ? session.amount_total / 100
+                                    : null,
+                                type: order ? 'product' : 'service',
+                                booking,
+                                order
+                            });
+                        }
+                    );
+                }
+            );
+        } catch (error) {
+            console.error('Error retrieving checkout session summary:', error);
+            return res.status(500).json({ error: 'No se pudo obtener la información del pago' });
+        }
     },
 
 
@@ -613,8 +820,9 @@ const paymentsController = {
                 const query = `
                     INSERT INTO paid_bookings
                     (customer_name, customer_email, customer_phone, service_type, service_id,
-                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')
+                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
+                     extra_selected, extra_label, extra_amount, base_amount)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
                 `;
 
                 const queryParams = [
@@ -627,7 +835,11 @@ const paymentsController = {
                     metadata.appointmentDate,
                     metadata.totalAmount,
                     session.payment_intent,
-                    qrCode
+                    qrCode,
+                    metadata.extraSelected === '1' ? 1 : 0,
+                    metadata.extraLabel || null,
+                    parseFloat(metadata.extraAmount || 0),
+                    parseFloat(metadata.baseAmount || metadata.totalAmount || 0)
                 ];
 
                 console.log('🔧 Guardando reserva con parámetros:', queryParams);
