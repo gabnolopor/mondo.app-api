@@ -16,6 +16,58 @@ const getCheckoutRedirectUrl = (pathWithQuery) => {
     return `${baseUrl}${pathWithQuery}`;
 };
 
+const resolveServiceName = (serviceType, serviceId, fallbackName) => {
+    const fallback = (fallbackName || '').trim();
+    if (fallback && !/^\d+$/.test(fallback)) {
+        return Promise.resolve(fallback);
+    }
+
+    const queries = {
+        masaje: 'SELECT nombre_masaje AS name FROM masajes WHERE id_masaje = ?',
+        ritual: 'SELECT nombre_ritual AS name FROM rituales WHERE id_ritual = ?',
+        facial: 'SELECT nombre_ritualFacial AS name FROM ritual_facial WHERE id_ritualFacial = ?',
+    };
+
+    const query = queries[serviceType];
+    if (!query || !serviceId) {
+        return Promise.resolve(fallback || 'Servicio');
+    }
+
+    return new Promise((resolve) => {
+        pool.query(query, [serviceId], (err, rows) => {
+            if (err || !rows?.length) {
+                resolve(fallback || 'Servicio');
+                return;
+            }
+            resolve(rows[0].name || fallback || 'Servicio');
+        });
+    });
+};
+
+const buildBookingEmailData = async ({
+    customerName,
+    customerEmail,
+    customerPhone,
+    serviceType,
+    serviceId,
+    serviceName,
+    serviceVariant,
+    appointmentDate,
+    totalAmount,
+}) => {
+    const resolvedServiceName = await resolveServiceName(serviceType, serviceId, serviceName);
+
+    return {
+        customerName,
+        customerEmail,
+        customerPhone,
+        serviceName: resolvedServiceName,
+        serviceVariant,
+        appointmentDate,
+        totalAmount,
+    };
+};
+
 // Verificar si Stripe está configurado
 let stripe;
 let stripeConfigured = false;
@@ -230,15 +282,17 @@ const paymentsController = {
 
                     // Enviar email de confirmación
                     try {
-                        const bookingData = {
+                        const bookingData = await buildBookingEmailData({
                             customerName,
                             customerEmail,
                             customerPhone,
+                            serviceType,
+                            serviceId,
                             serviceName,
                             serviceVariant,
                             appointmentDate: storedAppointmentDate,
-                            totalAmount: computedTotalAmount
-                        };
+                            totalAmount: computedTotalAmount,
+                        });
 
                         await sendBookingConfirmation(bookingData, qrCode);
                         console.log('✅ Email de confirmación enviado (modo prueba)');
@@ -344,15 +398,17 @@ const paymentsController = {
 
                         // Enviar email de confirmación
                         try {
-                            const bookingData = {
+                            const bookingData = await buildBookingEmailData({
                                 customerName,
                                 customerEmail,
                                 customerPhone,
+                                serviceType,
+                                serviceId,
                                 serviceName,
                                 serviceVariant,
                                 appointmentDate: storedAppointmentDate,
-                                totalAmount: computedTotalAmount
-                            };
+                                totalAmount: computedTotalAmount,
+                            });
 
                             await sendBookingConfirmation(bookingData, qrCode);
                             console.log('✅ Email de confirmación enviado (fallback)');
@@ -869,15 +925,17 @@ const paymentsController = {
 
                     // Enviar email de confirmación
                     try {
-                        const bookingData = {
+                        const bookingData = await buildBookingEmailData({
                             customerName: metadata.customerName,
                             customerEmail: metadata.customerEmail,
                             customerPhone: metadata.customerPhone,
+                            serviceType: metadata.serviceType,
+                            serviceId: metadata.serviceId,
                             serviceName: metadata.serviceName,
                             serviceVariant: metadata.serviceVariant,
                             appointmentDate: webhookAppointmentDate,
-                            totalAmount: metadata.totalAmount
-                        };
+                            totalAmount: metadata.totalAmount,
+                        });
 
                         console.log('📧 Enviando email con datos:', bookingData);
                         

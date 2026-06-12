@@ -38,6 +38,25 @@ const {
   formatAppointmentTimeOnly,
 } = require("../utils/appointmentDate");
 
+const SERVICE_VARIANT_LABELS = {
+  normal: "Individual",
+  pareja: "Pareja",
+  largo: "Individual Largo",
+  largoPareja: "Pareja Largo",
+};
+
+const formatServiceVariant = (variant) => {
+  if (!variant) return "";
+  return SERVICE_VARIANT_LABELS[variant] || variant;
+};
+
+const formatServiceDisplay = (serviceName, serviceVariant) => {
+  const variantLabel = formatServiceVariant(serviceVariant);
+  if (!serviceName) return variantLabel || "Servicio";
+  if (!variantLabel) return serviceName;
+  return `${serviceName} (${variantLabel})`;
+};
+
 const MONDO_EMAIL = {
   malva: "#6E8598",
   eggshell: "#FAFAF8",
@@ -134,13 +153,6 @@ const generateBookingAlertHTML = (bookingData) => {
     totalAmount,
   } = bookingData;
 
-  const variantLine = serviceVariant
-    ? `<div class="detail-row">
-        <span class="detail-label">Variante:</span>
-        <span class="detail-value">${serviceVariant}</span>
-      </div>`
-    : "";
-
   const amountLine =
     totalAmount != null
       ? `<div class="detail-row" style="border-bottom: none;">
@@ -175,9 +187,8 @@ const generateBookingAlertHTML = (bookingData) => {
           </div>
           <div class="detail-row">
             <span class="detail-label">Servicio:</span>
-            <span class="detail-value">${serviceName}</span>
+            <span class="detail-value">${formatServiceDisplay(serviceName, serviceVariant)}</span>
           </div>
-          ${variantLine}
           <div class="detail-row">
             <span class="detail-label">Fecha:</span>
             <span class="detail-value">${formatAppointmentDateOnly(appointmentDate)}</span>
@@ -348,7 +359,7 @@ const generateEmailHTML = async (bookingData, qrCode) => {
                 <div class="booking-details">
                     <div class="detail-row">
                         <span class="detail-label">Servicio:</span>
-                        <span class="detail-value">${serviceName} (${serviceVariant})</span>
+                        <span class="detail-value">${formatServiceDisplay(serviceName, serviceVariant)}</span>
                     </div>
                     <div class="detail-row">
                         <span class="detail-label">Fecha y Hora:</span>
@@ -804,9 +815,12 @@ const sendProductOrderAlert = async (orderData) => {
 
 // Función para generar HTML del email de contacto
 const generateContactHTML = (data) => {
-  const { name, email, phone, message, service } = data;
-  
-  const serviceName = service ? `(${service})` : '(No especificado)';
+  const { name, email, phone, message, serviceName, service } = data;
+
+  const resolvedServiceName =
+    serviceName ||
+    (service && !/^\d+$/.test(String(service).trim()) ? service : null) ||
+    "(No especificado)";
 
   return `
         <!DOCTYPE html>
@@ -840,7 +854,7 @@ const generateContactHTML = (data) => {
                     </div>
                     <div class="detail-row" style="border-bottom: none;">
                         <span class="detail-label">Servicio de Interés:</span>
-                        <span class="detail-value">${serviceName}</span>
+                        <span class="detail-value">${resolvedServiceName}</span>
                     </div>
                 </div>
 
@@ -970,7 +984,7 @@ const generateInquiryHTML = (data) => {
 
 // Función para enviar email de contacto
 const sendContactEmail = async (req, res) => {
-  const { name, email, phone, message, service } = req.body;
+  const { name, email, phone, message, service, serviceName } = req.body;
 
   console.log("📧 Enviando email de contacto de:", name);
 
@@ -992,6 +1006,7 @@ const sendContactEmail = async (req, res) => {
       phone,
       message,
       service,
+      serviceName,
     });
 
     // Configurar opciones del email
