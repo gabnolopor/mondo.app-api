@@ -32,6 +32,12 @@ const createTransporter = () => {
   });
 };
 
+const {
+  formatAppointmentForEmail,
+  formatAppointmentDateOnly,
+  formatAppointmentTimeOnly,
+} = require("../utils/appointmentDate");
+
 // Función para generar el HTML del email
 const generateEmailHTML = async (bookingData, qrCode) => {
   const {
@@ -42,14 +48,7 @@ const generateEmailHTML = async (bookingData, qrCode) => {
     totalAmount,
   } = bookingData;
 
-  const formattedDate = new Date(appointmentDate).toLocaleString("es-ES", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formattedDate = formatAppointmentForEmail(appointmentDate);
 
   // Generar QR gráfico
   let qrImageData = "";
@@ -1117,12 +1116,12 @@ const sendBookingConfirmation = async (bookingData, qrCode) => {
                 <p>Te recordamos que tienes una nueva cita</p>
                 <p><strong>Nombre:</strong> ${bookingData.customerName}</p>
                 <p><strong>Servicio:</strong> ${bookingData.serviceName}</p>
-                <p><strong>Fecha:</strong> ${new Date(
+                <p><strong>Fecha:</strong> ${formatAppointmentDateOnly(
                   bookingData.appointmentDate
-                ).toLocaleDateString("es-ES")}</p>
-                <p><strong>Hora:</strong> ${new Date(
+                )}</p>
+                <p><strong>Hora:</strong> ${formatAppointmentTimeOnly(
                   bookingData.appointmentDate
-                ).toLocaleTimeString("es-ES")}</p>
+                )}</p>
                 <p><strong>Teléfono:</strong> ${bookingData.customerPhone}</p>
                 <p><strong>Email:</strong> ${bookingData.customerEmail}</p>
             `,
@@ -1181,9 +1180,12 @@ const sendBookingReminder = async (bookingData) => {
                 <h2>Hola ${bookingData.customerName},</h2>
                 <p>Te recordamos que tienes una cita mañana:</p>
                 <p><strong>Servicio:</strong> ${bookingData.serviceName}</p>
-                <p><strong>Fecha:</strong> ${new Date(
+                <p><strong>Fecha:</strong> ${formatAppointmentDateOnly(
                   bookingData.appointmentDate
-                ).toLocaleDateString("es-ES")}</p>
+                )}</p>
+                <p><strong>Hora:</strong> ${formatAppointmentTimeOnly(
+                  bookingData.appointmentDate
+                )}</p>
                 <p>¡Te esperamos!</p>
             </body>
             </html>

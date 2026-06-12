@@ -1,10 +1,19 @@
 const { pool } = require('../database');
 const { v4: uuidv4 } = require('uuid');
 const { sendBookingConfirmation, sendProductOrderConfirmation, sendProductOrderAlert } = require('./email-controller');
+const { normalizeAppointmentDateForStorage } = require('../utils/appointmentDate');
+
+const PAID_BOOKING_COLUMNS = `
+    pb.id, pb.customer_name, pb.customer_email, pb.customer_phone, pb.service_type, pb.service_id,
+    pb.service_variant,
+    DATE_FORMAT(pb.appointment_date, '%Y-%m-%d %H:%i:%s') AS appointment_date,
+    pb.total_amount, pb.stripe_payment_id, pb.qr_code, pb.status,
+    pb.extra_selected, pb.extra_label, pb.extra_amount, pb.base_amount, pb.created_at
+`;
 
 const getCheckoutRedirectUrl = (pathWithQuery) => {
     const baseUrl = (process.env.CLIENT_URL || '').replace(/\/$/, '');
-    return `${baseUrl}/#${pathWithQuery}`;
+    return `${baseUrl}${pathWithQuery}`;
 };
 
 // Verificar si Stripe está configurado
@@ -147,6 +156,8 @@ const paymentsController = {
             serviceName
         } = req.body;
 
+        const storedAppointmentDate = normalizeAppointmentDateForStorage(appointmentDate);
+
         let pricingData;
         let computedTotalAmount;
         let baseAmount;
@@ -201,7 +212,7 @@ const paymentsController = {
                     serviceType,
                     serviceId,
                     serviceVariant,
-                    appointmentDate,
+                    storedAppointmentDate,
                     computedTotalAmount,
                     'pi_test_' + uuidv4().substring(0, 24),
                     qrCode,
@@ -225,7 +236,7 @@ const paymentsController = {
                             customerPhone,
                             serviceName,
                             serviceVariant,
-                            appointmentDate,
+                            appointmentDate: storedAppointmentDate,
                             totalAmount: computedTotalAmount
                         };
 
@@ -256,7 +267,7 @@ const paymentsController = {
                         currency: 'eur',
                         product_data: {
                             name: `${serviceName} - ${serviceVariant}`,
-                            description: `Cita para ${serviceName} (${serviceVariant}) - ${appointmentDate}`,
+                            description: `Cita para ${serviceName} (${serviceVariant}) - ${storedAppointmentDate}`,
                         },
                         unit_amount: Math.round(computedTotalAmount * 100), // Stripe usa centavos
                     },
@@ -272,7 +283,7 @@ const paymentsController = {
                     serviceType,
                     serviceId,
                     serviceVariant,
-                    appointmentDate,
+                    appointmentDate: storedAppointmentDate,
                     totalAmount: computedTotalAmount.toString(),
                     baseAmount: baseAmount.toString(),
                     extraSelected: normalizedExtraSelected ? '1' : '0',
@@ -315,7 +326,7 @@ const paymentsController = {
                         serviceType,
                         serviceId,
                         serviceVariant,
-                        appointmentDate,
+                        storedAppointmentDate,
                         computedTotalAmount,
                         'pi_test_' + uuidv4().substring(0, 24),
                         qrCode,
@@ -339,7 +350,7 @@ const paymentsController = {
                                 customerPhone,
                                 serviceName,
                                 serviceVariant,
-                                appointmentDate,
+                                appointmentDate: storedAppointmentDate,
                                 totalAmount: computedTotalAmount
                             };
 
@@ -633,7 +644,9 @@ const paymentsController = {
             const paymentIntentId = session.payment_intent;
 
             pool.query(
-                `SELECT id, qr_code, status, service_type, service_variant, appointment_date, total_amount, base_amount, extra_selected, extra_label, extra_amount, created_at
+                `SELECT id, qr_code, status, service_type, service_variant,
+                        DATE_FORMAT(appointment_date, '%Y-%m-%d %H:%i:%s') AS appointment_date,
+                        total_amount, base_amount, extra_selected, extra_label, extra_amount, created_at
                  FROM paid_bookings
                  WHERE stripe_payment_id = ?
                  ORDER BY created_at DESC
@@ -825,6 +838,8 @@ const paymentsController = {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
                 `;
 
+                const webhookAppointmentDate = normalizeAppointmentDateForStorage(metadata.appointmentDate);
+
                 const queryParams = [
                     metadata.customerName,
                     metadata.customerEmail,
@@ -832,7 +847,7 @@ const paymentsController = {
                     metadata.serviceType,
                     metadata.serviceId,
                     metadata.serviceVariant,
-                    metadata.appointmentDate,
+                    webhookAppointmentDate,
                     metadata.totalAmount,
                     session.payment_intent,
                     qrCode,
@@ -860,7 +875,7 @@ const paymentsController = {
                             customerPhone: metadata.customerPhone,
                             serviceName: metadata.serviceName,
                             serviceVariant: metadata.serviceVariant,
-                            appointmentDate: metadata.appointmentDate,
+                            appointmentDate: webhookAppointmentDate,
                             totalAmount: metadata.totalAmount
                         };
 
@@ -888,7 +903,7 @@ const paymentsController = {
     // Función para obtener reservas pagadas
     getPaidBookings(req, res) {
         const query = `
-            SELECT pb.*,
+            SELECT ${PAID_BOOKING_COLUMNS},
                    CASE
                        WHEN pb.service_type = 'masaje' THEN m.nombre_masaje
                        WHEN pb.service_type = 'ritual' THEN r.nombre_ritual
@@ -940,7 +955,7 @@ const paymentsController = {
         console.log('🔧 Validando QR:', qrCode);
 
         const query = `
-            SELECT pb.*,
+            SELECT ${PAID_BOOKING_COLUMNS},
                    CASE
                        WHEN pb.service_type = 'masaje' THEN m.nombre_masaje
                        WHEN pb.service_type = 'ritual' THEN r.nombre_ritual
