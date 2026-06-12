@@ -38,6 +38,173 @@ const {
   formatAppointmentTimeOnly,
 } = require("../utils/appointmentDate");
 
+const MONDO_EMAIL = {
+  malva: "#6E8598",
+  eggshell: "#FAFAF8",
+  warm: "#F5F5F3",
+  border: "#DDDDDB",
+  text: "#333333",
+  textMuted: "#666666",
+  accent: "#A0C2C5",
+  malvaPale: "rgba(110, 133, 152, 0.12)",
+};
+
+const getInternalEmailStyles = () => `
+  body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    line-height: 1.6;
+    color: ${MONDO_EMAIL.text};
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 20px;
+    background-color: ${MONDO_EMAIL.warm};
+  }
+  .container {
+    background-color: #FFFFFF;
+    border-radius: 10px;
+    padding: 30px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  }
+  .header {
+    text-align: center;
+    margin-bottom: 30px;
+    padding-bottom: 20px;
+    border-bottom: 2px solid ${MONDO_EMAIL.malvaPale};
+    color: ${MONDO_EMAIL.malva};
+  }
+  .logo {
+    font-size: 2.5em;
+    font-weight: bold;
+    margin-bottom: 10px;
+    letter-spacing: 0.05em;
+  }
+  .info-box {
+    background-color: ${MONDO_EMAIL.eggshell};
+    border-radius: 8px;
+    padding: 20px;
+    margin: 20px 0;
+    border: 1px solid ${MONDO_EMAIL.border};
+  }
+  .detail-row {
+    display: flex;
+    justify-content: space-between;
+    margin: 10px 0;
+    padding: 8px 0;
+    border-bottom: 1px solid ${MONDO_EMAIL.border};
+  }
+  .detail-label {
+    font-weight: bold;
+    color: ${MONDO_EMAIL.textMuted};
+  }
+  .detail-value {
+    color: ${MONDO_EMAIL.text};
+  }
+  .highlight-box {
+    background-color: ${MONDO_EMAIL.malvaPale};
+    border-radius: 8px;
+    padding: 20px;
+    margin: 20px 0;
+    border-left: 4px solid ${MONDO_EMAIL.malva};
+  }
+  .contact-box {
+    background-color: ${MONDO_EMAIL.eggshell};
+    border-radius: 8px;
+    padding: 15px;
+    margin: 20px 0;
+    border: 1px solid ${MONDO_EMAIL.accent};
+  }
+  .footer {
+    text-align: center;
+    margin-top: 30px;
+    padding-top: 20px;
+    border-top: 1px solid ${MONDO_EMAIL.border};
+    color: ${MONDO_EMAIL.textMuted};
+    font-size: 0.9em;
+  }
+`;
+
+const generateBookingAlertHTML = (bookingData) => {
+  const {
+    customerName,
+    serviceName,
+    serviceVariant,
+    appointmentDate,
+    customerPhone,
+    customerEmail,
+    totalAmount,
+  } = bookingData;
+
+  const variantLine = serviceVariant
+    ? `<div class="detail-row">
+        <span class="detail-label">Variante:</span>
+        <span class="detail-value">${serviceVariant}</span>
+      </div>`
+    : "";
+
+  const amountLine =
+    totalAmount != null
+      ? `<div class="detail-row" style="border-bottom: none;">
+        <span class="detail-label">Total pagado:</span>
+        <span class="detail-value">€${totalAmount}</span>
+      </div>`
+      : "";
+
+  return `
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>Nueva Cita - MONDO</title>
+      <style>${getInternalEmailStyles()}</style>
+    </head>
+    <body>
+      <div class="container">
+        <div class="header">
+          <div class="logo">MONDO</div>
+          <h2>Nueva cita pagada</h2>
+        </div>
+
+        <p>Hola Wendy,</p>
+        <p>Tienes una nueva cita confirmada:</p>
+
+        <div class="info-box">
+          <div class="detail-row">
+            <span class="detail-label">Nombre:</span>
+            <span class="detail-value">${customerName}</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">Servicio:</span>
+            <span class="detail-value">${serviceName}</span>
+          </div>
+          ${variantLine}
+          <div class="detail-row">
+            <span class="detail-label">Fecha:</span>
+            <span class="detail-value">${formatAppointmentDateOnly(appointmentDate)}</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">Hora:</span>
+            <span class="detail-value">${formatAppointmentTimeOnly(appointmentDate)}</span>
+          </div>
+          ${amountLine}
+        </div>
+
+        <div class="contact-box">
+          <p><strong>Contacto del cliente</strong></p>
+          <p>Email: <a href="mailto:${customerEmail}" style="color: ${MONDO_EMAIL.malva};">${customerEmail}</a></p>
+          <p>Teléfono: <a href="tel:${customerPhone}" style="color: ${MONDO_EMAIL.malva};">${customerPhone}</a></p>
+        </div>
+
+        <div class="footer">
+          <p>Alerta automática desde la web de MONDO</p>
+          <p>© ${new Date().getFullYear()} MONDO</p>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+};
+
 // Función para generar el HTML del email
 const generateEmailHTML = async (bookingData, qrCode) => {
   const {
@@ -439,59 +606,15 @@ const generateProductOrderAlertHTML = (orderData) => {
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Nuevo Pedido de Productos - MONDO</title>
             <style>
-                body {
-                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                    line-height: 1.6;
-                    color: #333;
-                    max-width: 600px;
-                    margin: 0 auto;
-                    padding: 20px;
-                    background-color: #f9f9f9;
-                }
-                .container {
-                    background-color: white;
-                    border-radius: 10px;
-                    padding: 30px;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-                }
-                .header {
-                    text-align: center;
-                    margin-bottom: 30px;
-                    color: #B898B0;
-                }
-                .logo {
-                    font-size: 2.5em;
-                    font-weight: bold;
-                    margin-bottom: 10px;
-                }
+                ${getInternalEmailStyles()}
                 .alert-badge {
-                    background-color: #28a745;
+                    background-color: ${MONDO_EMAIL.malva};
                     color: white;
                     padding: 5px 15px;
                     border-radius: 20px;
                     font-size: 0.9em;
                     display: inline-block;
                     margin-bottom: 20px;
-                }
-                .customer-info {
-                    background-color: #f8f9fa;
-                    border-radius: 8px;
-                    padding: 20px;
-                    margin: 20px 0;
-                }
-                .detail-row {
-                    display: flex;
-                    justify-content: space-between;
-                    margin: 10px 0;
-                    padding: 8px 0;
-                    border-bottom: 1px solid #eee;
-                }
-                .detail-label {
-                    font-weight: bold;
-                    color: #666;
-                }
-                .detail-value {
-                    color: #333;
                 }
                 .products-table {
                     width: 100%;
@@ -502,57 +625,48 @@ const generateProductOrderAlertHTML = (orderData) => {
                 .products-table td {
                     padding: 8px;
                     text-align: left;
-                    border-bottom: 1px solid #eee;
+                    border-bottom: 1px solid ${MONDO_EMAIL.border};
                 }
                 .products-table th {
-                    background-color: #f5f5f5;
+                    background-color: ${MONDO_EMAIL.eggshell};
                     font-weight: bold;
+                    color: ${MONDO_EMAIL.malva};
                 }
                 .total-section {
-                    background-color: #e3f2fd;
+                    background-color: ${MONDO_EMAIL.malvaPale};
                     border-radius: 8px;
                     padding: 20px;
                     margin: 20px 0;
                     text-align: center;
+                    border: 1px solid ${MONDO_EMAIL.border};
                 }
                 .total-amount {
                     font-size: 1.5em;
                     font-weight: bold;
-                    color: #1976d2;
+                    color: ${MONDO_EMAIL.malva};
                 }
                 .qr-section {
                     text-align: center;
                     margin: 20px 0;
                     padding: 15px;
-                    background-color: #fff3cd;
+                    background-color: ${MONDO_EMAIL.eggshell};
                     border-radius: 8px;
-                    border: 2px solid #ffc107;
+                    border: 2px solid ${MONDO_EMAIL.accent};
                 }
                 .qr-code {
                     font-family: monospace;
                     font-size: 1.1em;
-                    background-color: #f8f9fa;
+                    background-color: #FFFFFF;
                     padding: 10px;
                     border-radius: 5px;
-                    border: 1px solid #ddd;
+                    border: 1px solid ${MONDO_EMAIL.border};
                     display: inline-block;
                     margin: 10px 0;
                 }
                 .contact-info {
-                    background-color: #f8f9fa;
-                    border-radius: 8px;
-                    padding: 20px;
-                    margin: 20px 0;
                     text-align: center;
                 }
-                .footer {
-                    text-align: center;
-                    margin-top: 30px;
-                    padding-top: 20px;
-                    border-top: 1px solid #eee;
-                    color: #666;
-                    font-size: 0.9em;
-                }
+                a { color: ${MONDO_EMAIL.malva}; }
             </style>
         </head>
         <body>
@@ -563,8 +677,8 @@ const generateProductOrderAlertHTML = (orderData) => {
                     <div class="alert-badge">✅ PAGADO</div>
                 </div>
 
-                <div class="customer-info">
-                    <h3>👤 Información del Cliente</h3>
+                <div class="info-box">
+                    <h3 style="color: ${MONDO_EMAIL.malva};">👤 Información del Cliente</h3>
                     <div class="detail-row">
                         <span class="detail-label">Nombre:</span>
                         <span class="detail-value">${customerName}</span>
@@ -701,68 +815,7 @@ const generateContactHTML = (data) => {
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Nueva Consulta de Contacto - MONDO</title>
-            <style>
-                body {
-                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                    line-height: 1.6;
-                    color: #333;
-                    max-width: 600px;
-                    margin: 0 auto;
-                    padding: 20px;
-                    background-color: #f9f9f9;
-                }
-                .container {
-                    background-color: white;
-                    border-radius: 10px;
-                    padding: 30px;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-                }
-                .header {
-                    text-align: center;
-                    margin-bottom: 30px;
-                    color: #B898B0;
-                }
-                .logo {
-                    font-size: 2.5em;
-                    font-weight: bold;
-                    margin-bottom: 10px;
-                }
-                .contact-info {
-                    background-color: #f8f9fa;
-                    border-radius: 8px;
-                    padding: 20px;
-                    margin: 20px 0;
-                }
-                .detail-row {
-                    display: flex;
-                    justify-content: space-between;
-                    margin: 10px 0;
-                    padding: 8px 0;
-                    border-bottom: 1px solid #eee;
-                }
-                .detail-label {
-                    font-weight: bold;
-                    color: #666;
-                }
-                .detail-value {
-                    color: #333;
-                }
-                .message-box {
-                    background-color: #e3f2fd;
-                    border-radius: 8px;
-                    padding: 20px;
-                    margin: 20px 0;
-                    border-left: 4px solid #1976d2;
-                }
-                .footer {
-                    text-align: center;
-                    margin-top: 30px;
-                    padding-top: 20px;
-                    border-top: 1px solid #eee;
-                    color: #666;
-                    font-size: 0.9em;
-                }
-            </style>
+            <style>${getInternalEmailStyles()}</style>
         </head>
         <body>
             <div class="container">
@@ -771,8 +824,8 @@ const generateContactHTML = (data) => {
                     <h2>📧 Nueva Consulta de Contacto</h2>
                 </div>
 
-                <div class="contact-info">
-                    <h3>👤 Información del Cliente</h3>
+                <div class="info-box">
+                    <h3 style="color: ${MONDO_EMAIL.malva};">👤 Información del Cliente</h3>
                     <div class="detail-row">
                         <span class="detail-label">Nombre:</span>
                         <span class="detail-value">${name}</span>
@@ -785,21 +838,21 @@ const generateContactHTML = (data) => {
                         <span class="detail-label">Teléfono:</span>
                         <span class="detail-value">${phone}</span>
                     </div>
-                    <div class="detail-row">
+                    <div class="detail-row" style="border-bottom: none;">
                         <span class="detail-label">Servicio de Interés:</span>
                         <span class="detail-value">${serviceName}</span>
                     </div>
                 </div>
 
-                <div class="message-box">
-                    <h3>💬 Mensaje del Cliente</h3>
+                <div class="highlight-box">
+                    <h3 style="color: ${MONDO_EMAIL.malva}; margin-top: 0;">💬 Mensaje del Cliente</h3>
                     <p style="white-space: pre-wrap; margin: 0;">${message}</p>
                 </div>
 
-                <div style="background-color: #fff3cd; padding: 15px; border-radius: 5px; border: 1px solid #ffeaa7; margin: 20px 0;">
-                    <p><strong>📱 Contacto Directo:</strong></p>
-                    <p>• <strong>Email:</strong> ${email}</p>
-                    <p>• <strong>Teléfono:</strong> ${phone}</p>
+                <div class="contact-box">
+                    <p><strong>📱 Contacto directo</strong></p>
+                    <p>Email: <a href="mailto:${email}" style="color: ${MONDO_EMAIL.malva};">${email}</a></p>
+                    <p>Teléfono: <a href="tel:${phone}" style="color: ${MONDO_EMAIL.malva};">${phone}</a></p>
                 </div>
 
                 <div class="footer">
@@ -840,27 +893,22 @@ const generateInquiryHTML = (data) => {
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Consulta sobre Pedido #${data.orderId}</title>
             <style>
-                body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
-                .container { max-width: 600px; margin: 0 auto; padding: 20px; }
-                .header { background-color: #B898B0; color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-                .content { background-color: #f9f9fa; padding: 20px; border-radius: 0 0 8px 8px; }
-                .info-box { background-color: white; padding: 15px; margin: 15px 0; border-radius: 5px; border-left: 4px solid #B898B0; }
+                ${getInternalEmailStyles()}
                 .table { width: 100%; border-collapse: collapse; margin: 15px 0; }
-                .table th, .table td { padding: 8px; text-align: left; border-bottom: 1px solid #eee; }
-                .table th { background-color: #f5f5f5; font-weight: bold; }
-                .highlight { background-color: #fff3cd; padding: 10px; border-radius: 5px; border: 1px solid #ffeaa7; }
+                .table th, .table td { padding: 8px; text-align: left; border-bottom: 1px solid ${MONDO_EMAIL.border}; }
+                .table th { background-color: ${MONDO_EMAIL.eggshell}; font-weight: bold; color: ${MONDO_EMAIL.malva}; }
             </style>
         </head>
         <body>
             <div class="container">
                 <div class="header">
-                    <h1> Consulta sobre Pedido</h1>
-                    <p>MONDO - Cliente solicita información</p>
+                    <div class="logo">MONDO</div>
+                    <h2>Consulta sobre pedido</h2>
+                    <p>Cliente solicita información</p>
                 </div>
-                
-                <div class="content">
+
                     <div class="info-box">
-                        <h3> Información del Cliente</h3>
+                        <h3 style="color: ${MONDO_EMAIL.malva};">Información del Cliente</h3>
                         <p><strong>Nombre:</strong> ${data.customerName}</p>
                         <p><strong>Email:</strong> ${data.customerEmail}</p>
                         <p><strong>Teléfono:</strong> ${data.customerPhone}</p>
@@ -897,20 +945,22 @@ const generateInquiryHTML = (data) => {
                         </table>
                     </div>
 
-                    <div class="highlight">
+                    <div class="highlight-box">
                         <p><strong>💬 El cliente ha solicitado información sobre este pedido.</strong></p>
                         <p>Por favor, contacta con ${
                           data.customerName
                         } lo antes posible para resolver su consulta.</p>
                     </div>
 
-                    <div style="margin-top: 20px; padding: 15px; background-color: #e8f5e8; border-radius: 5px; border: 1px solid #c3e6c3;">
-                        <p><strong>📱 Contacto Directo:</strong></p>
-                        <p>• <strong>Email:</strong> ${data.customerEmail}</p>
-                        <p>• <strong>Teléfono:</strong> ${
-                          data.customerPhone
-                        }</p>
+                    <div class="contact-box">
+                        <p><strong>📱 Contacto directo</strong></p>
+                        <p>Email: <a href="mailto:${data.customerEmail}" style="color: ${MONDO_EMAIL.malva};">${data.customerEmail}</a></p>
+                        <p>Teléfono: <a href="tel:${data.customerPhone}" style="color: ${MONDO_EMAIL.malva};">${data.customerPhone}</a></p>
                     </div>
+
+                <div class="footer">
+                    <p>Alerta automática desde la web de MONDO</p>
+                    <p>© ${new Date().getFullYear()} MONDO</p>
                 </div>
             </div>
         </body>
@@ -1110,21 +1160,8 @@ const sendBookingConfirmation = async (bookingData, qrCode) => {
     const mailAlert = {
       from: `"MONDO" <${process.env.EMAIL_USER}>`,
       to: "vpp.mondo@gmail.com",
-      subject: `✅ Confirmación de Reserva - ${bookingData.serviceName}`,
-      html: `
-                <h2>Hola Wendy!</h2>
-                <p>Te recordamos que tienes una nueva cita</p>
-                <p><strong>Nombre:</strong> ${bookingData.customerName}</p>
-                <p><strong>Servicio:</strong> ${bookingData.serviceName}</p>
-                <p><strong>Fecha:</strong> ${formatAppointmentDateOnly(
-                  bookingData.appointmentDate
-                )}</p>
-                <p><strong>Hora:</strong> ${formatAppointmentTimeOnly(
-                  bookingData.appointmentDate
-                )}</p>
-                <p><strong>Teléfono:</strong> ${bookingData.customerPhone}</p>
-                <p><strong>Email:</strong> ${bookingData.customerEmail}</p>
-            `,
+      subject: `✅ Nueva cita pagada - ${bookingData.serviceName}`,
+      html: generateBookingAlertHTML(bookingData),
     };
     console.log("📧 Enviando email con opciones:", {
       to: mailOptions.to,
