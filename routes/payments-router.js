@@ -2,6 +2,9 @@ const express = require('express');
 const router = express.Router();
 const paymentsController = require('../controller/payments-controller');
 
+// Horas libres según citas pagadas y Google Calendar
+router.get('/availability', paymentsController.getAvailability);
+
 // Crear sesión de pago
 router.post('/create-session', paymentsController.createPaymentSession);
 

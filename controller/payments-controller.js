@@ -2,6 +2,16 @@ const { pool } = require('../database');
 const { v4: uuidv4 } = require('uuid');
 const { sendBookingConfirmation, sendProductOrderConfirmation, sendProductOrderAlert } = require('./email-controller');
 const { normalizeAppointmentDateForStorage } = require('../utils/appointmentDate');
+const {
+    ensureBookingCalendarColumns,
+    listAvailableTimes,
+    claimSlot,
+    releaseSlot,
+    confirmPaidBooking,
+    attachEventToBooking,
+    deleteBookingEvent,
+    DEFAULT_DURATION
+} = require('../utils/calendarAvailability');
 
 const PAID_BOOKING_COLUMNS = `
     pb.id, pb.customer_name, pb.customer_email, pb.customer_phone, pb.service_type, pb.service_id,
@@ -112,6 +122,8 @@ const paymentsController = {
                             precio_masajePareja,
                             precio_masajeLargo,
                             precio_masajeLargoPareja,
+                            duracion_masaje,
+                            duracion_masajeLargo,
                             0 AS allows_extra,
                             NULL AS extra_label,
                             0 AS extra_price
@@ -130,6 +142,7 @@ const paymentsController = {
                         SELECT
                             precio_ritual,
                             precio_ritualPareja,
+                            duracion_ritual,
                             0 AS allows_extra,
                             NULL AS extra_label,
                             0 AS extra_price
@@ -146,6 +159,7 @@ const paymentsController = {
                         SELECT
                             precio_ritualFacial,
                             precio_ritualFacialPareja,
+                            duracion_ritualFacial,
                             allows_extra,
                             extra_label,
                             extra_price
@@ -183,11 +197,26 @@ const paymentsController = {
                     return reject(new Error('Precio base no disponible para la variante seleccionada'));
                 }
 
+                let durationMinutes = DEFAULT_DURATION;
+                if (serviceType === 'masaje') {
+                    durationMinutes = (serviceVariant === 'largo' || serviceVariant === 'largoPareja')
+                        ? Number(service.duracion_masajeLargo)
+                        : Number(service.duracion_masaje);
+                } else if (serviceType === 'ritual') {
+                    durationMinutes = Number(service.duracion_ritual);
+                } else if (serviceType === 'facial') {
+                    durationMinutes = Number(service.duracion_ritualFacial);
+                }
+                if (!durationMinutes || durationMinutes <= 0) {
+                    durationMinutes = DEFAULT_DURATION;
+                }
+
                 resolve({
                     baseAmount,
                     allowsExtra: Boolean(service.allows_extra),
                     extraLabel: service.extra_label || null,
-                    extraPrice: Number(service.extra_price || 0)
+                    extraPrice: Number(service.extra_price || 0),
+                    durationMinutes
                 });
             });
         });
@@ -241,79 +270,77 @@ const paymentsController = {
             stripeConfigured
         });
 
-        // Si Stripe no está configurado o es inválido, crear una sesión de prueba
-        if (!stripe || !stripeConfigured) {
-            console.log('🔧 Creando sesión de prueba (Stripe no configurado o inválido)');
+        let bookingId;
+        try {
+            bookingId = await claimSlot({
+                customerName,
+                customerEmail,
+                customerPhone,
+                serviceType,
+                serviceId,
+                serviceVariant,
+                appointmentDate: storedAppointmentDate,
+                totalAmount: computedTotalAmount,
+                extraSelected: normalizedExtraSelected,
+                extraLabel,
+                extraAmount,
+                baseAmount,
+                durationMinutes: pricingData.durationMinutes
+            });
+        } catch (slotError) {
+            console.error('❌ Hora no disponible:', slotError.message);
+            return res.status(slotError.statusCode || 500).json({
+                error: slotError.message || 'No se pudo reservar la hora'
+            });
+        }
 
-            // Generar QR único para la prueba
+        const finishTestBooking = async (message) => {
             const qrCode = uuidv4();
+            await confirmPaidBooking(bookingId, {
+                stripePaymentId: 'pi_test_' + uuidv4().substring(0, 24),
+                qrCode,
+                serviceName
+            });
 
-            // Guardar reserva pagada directamente en modo prueba
-            const query = `
-                INSERT INTO paid_bookings
-                (customer_name, customer_email, customer_phone, service_type, service_id,
-                 service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
-                 extra_selected, extra_label, extra_amount, base_amount)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
-            `;
-
-            pool.query(query, [
+            try {
+                const bookingData = await buildBookingEmailData({
                     customerName,
                     customerEmail,
                     customerPhone,
                     serviceType,
                     serviceId,
+                    serviceName,
                     serviceVariant,
-                    storedAppointmentDate,
-                    computedTotalAmount,
-                    'pi_test_' + uuidv4().substring(0, 24),
-                    qrCode,
-                    normalizedExtraSelected ? 1 : 0,
-                    extraLabel,
-                    extraAmount,
-                    baseAmount
-                ], async (err, result) => {
-                    if (err) {
-                        console.error('Error saving test booking:', err);
-                        return res.status(500).json({ error: 'Error saving test booking' });
-                    }
-
-                    console.log('✅ Reserva de prueba guardada exitosamente');
-
-                    // Enviar email de confirmación
-                    try {
-                        const bookingData = await buildBookingEmailData({
-                            customerName,
-                            customerEmail,
-                            customerPhone,
-                            serviceType,
-                            serviceId,
-                            serviceName,
-                            serviceVariant,
-                            appointmentDate: storedAppointmentDate,
-                            totalAmount: computedTotalAmount,
-                        });
-
-                        await sendBookingConfirmation(bookingData, qrCode);
-                        console.log('✅ Email de confirmación enviado (modo prueba)');
-                    } catch (emailError) {
-                        console.error('❌ Error enviando email (modo prueba):', emailError);
-                    }
-
-                    res.json({
-                        sessionId: 'cs_test_' + uuidv4().substring(0, 24),
-                        testMode: true,
-                        qrCode: qrCode,
-                        message: 'Reserva creada en modo prueba (Stripe no configurado o inválido)'
-                    });
+                    appointmentDate: storedAppointmentDate,
+                    totalAmount: computedTotalAmount,
                 });
-            return;
+                await sendBookingConfirmation(bookingData, qrCode);
+            } catch (emailError) {
+                console.error('❌ Error enviando email (modo prueba):', emailError);
+            }
+
+            return res.json({
+                sessionId: 'cs_test_' + uuidv4().substring(0, 24),
+                testMode: true,
+                qrCode,
+                message
+            });
+        };
+
+        if (!stripe || !stripeConfigured) {
+            console.log('🔧 Creando sesión de prueba (Stripe no configurado o inválido)');
+            try {
+                return await finishTestBooking('Reserva creada en modo prueba (Stripe no configurado o inválido)');
+            } catch (confirmError) {
+                console.error('Error saving test booking:', confirmError);
+                await releaseSlot(bookingId);
+                return res.status(500).json({ error: 'Error saving test booking' });
+            }
         }
 
         try {
             console.log('🔧 Creando sesión de Stripe real');
 
-            // Crear sesión de pago con Stripe
             const session = await stripe.checkout.sessions.create({
                 payment_method_types: ['card'],
                 line_items: [{
@@ -323,7 +350,7 @@ const paymentsController = {
                             name: `${serviceName} - ${serviceVariant}`,
                             description: `Cita para ${serviceName} (${serviceVariant}) - ${storedAppointmentDate}`,
                         },
-                        unit_amount: Math.round(computedTotalAmount * 100), // Stripe usa centavos
+                        unit_amount: Math.round(computedTotalAmount * 100),
                     },
                     quantity: 1,
                 }],
@@ -343,7 +370,9 @@ const paymentsController = {
                     extraSelected: normalizedExtraSelected ? '1' : '0',
                     extraLabel: extraLabel || '',
                     extraAmount: extraAmount.toString(),
-                    serviceName
+                    serviceName,
+                    bookingId: String(bookingId),
+                    durationMinutes: String(pricingData.durationMinutes)
                 }
             });
 
@@ -357,75 +386,18 @@ const paymentsController = {
         } catch (error) {
             console.error('Error creating payment session:', error);
 
-            // Si hay error con Stripe, fallback a modo prueba
             if (error.type === 'StripeAuthenticationError' || error.type === 'StripeInvalidRequestError') {
                 console.log('🔧 Fallback a modo prueba debido a error de Stripe');
-
-                // Generar QR único para la prueba
-                const qrCode = uuidv4();
-
-                // Guardar reserva pagada directamente en modo prueba
-                const query = `
-                    INSERT INTO paid_bookings
-                    (customer_name, customer_email, customer_phone, service_type, service_id,
-                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
-                     extra_selected, extra_label, extra_amount, base_amount)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
-                `;
-
-                    pool.query(query, [
-                        customerName,
-                        customerEmail,
-                        customerPhone,
-                        serviceType,
-                        serviceId,
-                        serviceVariant,
-                        storedAppointmentDate,
-                        computedTotalAmount,
-                        'pi_test_' + uuidv4().substring(0, 24),
-                        qrCode,
-                        normalizedExtraSelected ? 1 : 0,
-                        extraLabel,
-                        extraAmount,
-                        baseAmount
-                    ], async (err, result) => {
-                        if (err) {
-                            console.error('Error saving test booking:', err);
-                            return res.status(500).json({ error: 'Error saving test booking' });
-                        }
-
-                        console.log('✅ Reserva de prueba guardada exitosamente (fallback)');
-
-                        // Enviar email de confirmación
-                        try {
-                            const bookingData = await buildBookingEmailData({
-                                customerName,
-                                customerEmail,
-                                customerPhone,
-                                serviceType,
-                                serviceId,
-                                serviceName,
-                                serviceVariant,
-                                appointmentDate: storedAppointmentDate,
-                                totalAmount: computedTotalAmount,
-                            });
-
-                            await sendBookingConfirmation(bookingData, qrCode);
-                            console.log('✅ Email de confirmación enviado (fallback)');
-                        } catch (emailError) {
-                            console.error('❌ Error enviando email (fallback):', emailError);
-                        }
-
-                        res.json({
-                            sessionId: 'cs_test_' + uuidv4().substring(0, 24),
-                            testMode: true,
-                            qrCode: qrCode,
-                            message: 'Reserva creada en modo prueba (fallback por error de Stripe)'
-                        });
-                    });
-                return;
+                try {
+                    return await finishTestBooking('Reserva creada en modo prueba (fallback por error de Stripe)');
+                } catch (confirmError) {
+                    console.error('Error saving test booking:', confirmError);
+                    await releaseSlot(bookingId);
+                    return res.status(500).json({ error: 'Error saving test booking' });
+                }
             }
 
+            await releaseSlot(bookingId);
             res.status(500).json({ error: 'Error creating payment session: ' + error.message });
         }
     },
@@ -755,7 +727,7 @@ const paymentsController = {
 
 
     // Función para manejar webhook de Stripe
-    handleWebhook(req, res) {
+    async handleWebhook(req, res) {
         console.log('🔧 Webhook recibido');
         console.log('🔧 Headers:', req.headers);
         console.log('🔧 Body length:', req.body ? req.body.length : 'No body');
@@ -878,52 +850,13 @@ const paymentsController = {
                     }
                 });
             } else {
-                // Es un servicio (lógica existente)
                 console.log('🔧 Procesando pago de servicio');
 
-                // Generar QR único
                 const qrCode = uuidv4();
+                const webhookAppointmentDate = normalizeAppointmentDateForStorage(metadata.appointmentDate);
                 console.log('🔧 QR generado:', qrCode);
 
-                // Guardar reserva pagada en la base de datos
-                const query = `
-                    INSERT INTO paid_bookings
-                    (customer_name, customer_email, customer_phone, service_type, service_id,
-                     service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
-                     extra_selected, extra_label, extra_amount, base_amount)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)
-                `;
-
-                const webhookAppointmentDate = normalizeAppointmentDateForStorage(metadata.appointmentDate);
-
-                const queryParams = [
-                    metadata.customerName,
-                    metadata.customerEmail,
-                    metadata.customerPhone,
-                    metadata.serviceType,
-                    metadata.serviceId,
-                    metadata.serviceVariant,
-                    webhookAppointmentDate,
-                    metadata.totalAmount,
-                    session.payment_intent,
-                    qrCode,
-                    metadata.extraSelected === '1' ? 1 : 0,
-                    metadata.extraLabel || null,
-                    parseFloat(metadata.extraAmount || 0),
-                    parseFloat(metadata.baseAmount || metadata.totalAmount || 0)
-                ];
-
-                console.log('🔧 Guardando reserva con parámetros:', queryParams);
-
-                pool.query(query, queryParams, async (err, result) => {
-                    if (err) {
-                        console.error('❌ Error saving paid booking:', err);
-                        return res.status(500).json({ error: 'Error saving booking' });
-                    }
-
-                    console.log('✅ Reserva pagada guardada exitosamente en DB');
-
-                    // Enviar email de confirmación
+                const sendServiceEmail = async () => {
                     try {
                         const bookingData = await buildBookingEmailData({
                             customerName: metadata.customerName,
@@ -937,10 +870,7 @@ const paymentsController = {
                             totalAmount: metadata.totalAmount,
                         });
 
-                        console.log('📧 Enviando email con datos:', bookingData);
-                        
                         const emailResult = await sendBookingConfirmation(bookingData, qrCode);
-                        
                         if (emailResult.success) {
                             console.log('✅ Email de confirmación enviado exitosamente');
                         } else {
@@ -949,7 +879,63 @@ const paymentsController = {
                     } catch (emailError) {
                         console.error('❌ Error enviando email:', emailError);
                     }
-                });
+                };
+
+                if (metadata.bookingId) {
+                    try {
+                        const confirmed = await confirmPaidBooking(metadata.bookingId, {
+                            stripePaymentId: session.payment_intent,
+                            qrCode,
+                            serviceName: metadata.serviceName
+                        });
+                        if (!confirmed) {
+                            console.error('❌ Reserva pendiente no encontrada:', metadata.bookingId);
+                            return res.status(500).json({ error: 'Error saving booking' });
+                        }
+                        console.log('✅ Reserva pagada confirmada:', metadata.bookingId);
+                        await sendServiceEmail();
+                    } catch (confirmError) {
+                        console.error('❌ Error confirmando reserva pagada:', confirmError);
+                        return res.status(500).json({ error: 'Error saving booking' });
+                    }
+                } else {
+                    const query = `
+                        INSERT INTO paid_bookings
+                        (customer_name, customer_email, customer_phone, service_type, service_id,
+                         service_variant, appointment_date, total_amount, stripe_payment_id, qr_code, status,
+                         extra_selected, extra_label, extra_amount, base_amount, duration_minutes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?)
+                    `;
+
+                    const queryParams = [
+                        metadata.customerName,
+                        metadata.customerEmail,
+                        metadata.customerPhone,
+                        metadata.serviceType,
+                        metadata.serviceId,
+                        metadata.serviceVariant,
+                        webhookAppointmentDate,
+                        metadata.totalAmount,
+                        session.payment_intent,
+                        qrCode,
+                        metadata.extraSelected === '1' ? 1 : 0,
+                        metadata.extraLabel || null,
+                        parseFloat(metadata.extraAmount || 0),
+                        parseFloat(metadata.baseAmount || metadata.totalAmount || 0),
+                        parseInt(metadata.durationMinutes, 10) || DEFAULT_DURATION
+                    ];
+
+                    pool.query(query, queryParams, async (err, result) => {
+                        if (err) {
+                            console.error('❌ Error saving paid booking:', err);
+                            return;
+                        }
+
+                        console.log('✅ Reserva pagada guardada exitosamente en DB');
+                        await attachEventToBooking(result.insertId, metadata.serviceName);
+                        await sendServiceEmail();
+                    });
+                }
             }
         } else {
             console.log('🔧 Webhook ignorado (tipo no manejado):', event.type);
@@ -971,6 +957,7 @@ const paymentsController = {
             LEFT JOIN masajes m ON pb.service_type = 'masaje' AND pb.service_id = m.id_masaje
             LEFT JOIN rituales r ON pb.service_type = 'ritual' AND pb.service_id = r.id_ritual
             LEFT JOIN ritual_facial f ON pb.service_type = 'facial' AND pb.service_id = f.id_ritualFacial
+            WHERE pb.status <> 'pending'
             ORDER BY pb.created_at DESC
         `;
 
@@ -983,27 +970,68 @@ const paymentsController = {
         });
     },
 
-    deletePaidBooking(req, res) {
+    async deletePaidBooking(req, res) {
         const { id } = req.params;
-        const query = 'DELETE FROM paid_bookings WHERE id = ?';
 
-        pool.query(query, [id], (err, result) => {
+        try {
+            await ensureBookingCalendarColumns();
+        } catch (columnError) {
+            console.error('Error preparando columnas de calendario:', columnError);
+            return res.status(500).json({ error: 'Error deleting booking' });
+        }
+
+        pool.query('SELECT google_event_id FROM paid_bookings WHERE id = ?', [id], (err, rows) => {
             if (err) {
                 console.error('Error deleting paid booking:', err);
                 return res.status(500).json({ error: 'Error deleting booking' });
             }
-            
-            if (result.affectedRows === 0) {
+
+            if (!rows || rows.length === 0) {
                 return res.status(404).json({ error: 'Booking not found' });
             }
-            
-            console.log(`✅ Paid booking with ID ${id} deleted successfully`);
-            res.json({ 
-                success: true, 
-                message: 'Booking deleted successfully',
-                deletedId: id 
+
+            const eventId = rows[0].google_event_id;
+            pool.query('DELETE FROM paid_bookings WHERE id = ?', [id], async (deleteErr, result) => {
+                if (deleteErr) {
+                    console.error('Error deleting paid booking:', deleteErr);
+                    return res.status(500).json({ error: 'Error deleting booking' });
+                }
+
+                if (result.affectedRows === 0) {
+                    return res.status(404).json({ error: 'Booking not found' });
+                }
+
+                await deleteBookingEvent(eventId);
+                console.log(`✅ Paid booking with ID ${id} deleted successfully`);
+                res.json({
+                    success: true,
+                    message: 'Booking deleted successfully',
+                    deletedId: id
+                });
             });
         });
+    },
+
+    async getAvailability(req, res) {
+        const { date, serviceType, serviceId, serviceVariant } = req.query;
+
+        if (!date || !serviceType || !serviceId || !serviceVariant) {
+            return res.status(400).json({ error: 'Faltan datos para calcular la disponibilidad' });
+        }
+
+        try {
+            const pricing = await paymentsController.getServicePricing(serviceType, serviceId, serviceVariant);
+            const times = await listAvailableTimes(date, pricing.durationMinutes);
+            res.json({
+                times,
+                durationMinutes: pricing.durationMinutes
+            });
+        } catch (error) {
+            console.error('Error calculando disponibilidad:', error);
+            res.status(error.statusCode || 400).json({
+                error: error.message || 'No se pudo calcular la disponibilidad'
+            });
+        }
     },
 
     // Función para validar QR
