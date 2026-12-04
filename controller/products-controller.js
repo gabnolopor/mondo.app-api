@@ -49,18 +49,18 @@ const productsController = {
 
     // Crear un nuevo producto
     createProduct(req, res) {
-        const { name, description, price, stock } = req.body;
+        const { name, description, price, stock, image_url } = req.body;
         
         if (!name || !description || !price || stock === undefined) {
             return res.status(400).json({ error: 'Todos los campos son requeridos' });
         }
 
         const query = `
-            INSERT INTO products (name, description, price, stock, active) 
-            VALUES (?, ?, ?, ?, true)
+            INSERT INTO products (name, description, price, stock, active, image_url) 
+            VALUES (?, ?, ?, ?, true, ?)
         `;
         
-        pool.query(query, [name, description, price, stock], (err, result) => {
+        pool.query(query, [name, description, price, stock, image_url || null], (err, result) => {
             if (err) {
                 console.error('Error creating product:', err);
                 return res.status(500).json({ error: 'Error creating product' });
@@ -77,15 +77,16 @@ const productsController = {
     // Actualizar un producto
     updateProduct(req, res) {
         const { id } = req.params;
-        const { name, description, price, stock, active } = req.body;
+        const { name, description, price, stock, active, image_url } = req.body;
         
-        const query = `
-            UPDATE products 
-            SET name = ?, description = ?, price = ?, stock = ?, active = ?
-            WHERE id = ?
-        `;
+        const query = image_url
+            ? `UPDATE products SET name = ?, description = ?, price = ?, stock = ?, active = ?, image_url = ? WHERE id = ?`
+            : `UPDATE products SET name = ?, description = ?, price = ?, stock = ?, active = ? WHERE id = ?`;
+        const params = [name, description, price, stock, active];
+        if (image_url) params.push(image_url);
+        params.push(id);
         
-        pool.query(query, [name, description, price, stock, active, id], (err, result) => {
+        pool.query(query, params, (err, result) => {
             if (err) {
                 console.error('Error updating product:', err);
                 return res.status(500).json({ error: 'Error updating product' });

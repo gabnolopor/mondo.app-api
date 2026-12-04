@@ -26,6 +26,106 @@ const getCheckoutRedirectUrl = (pathWithQuery) => {
     return `${baseUrl}${pathWithQuery}`;
 };
 
+const queryDb = (sql, params = []) => new Promise((resolve, reject) => {
+    pool.query(sql, params, (err, results) => {
+        if (err) reject(err);
+        else resolve(results);
+    });
+});
+
+const compactOrderItems = (orderItems) => (orderItems || []).map((item) => ({
+    id: item.id,
+    name: String(item.name || '').slice(0, 180),
+    price: Number(item.price) || 0,
+    quantity: Number(item.quantity) || 1,
+}));
+
+const parseStoredOrderItems = (value) => {
+    if (Array.isArray(value)) return value;
+    if (typeof value === 'string') {
+        try {
+            const parsed = JSON.parse(value);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (error) {
+            return [];
+        }
+    }
+    return [];
+};
+
+const decrementProductStock = async (items) => {
+    for (const item of parseStoredOrderItems(items)) {
+        const productId = Number(item.id);
+        const quantity = Number(item.quantity) || 0;
+        if (!productId || quantity <= 0) continue;
+
+        await queryDb(
+            'UPDATE products SET stock = GREATEST(stock - ?, 0) WHERE id = ?',
+            [quantity, productId]
+        );
+    }
+};
+
+const sendStoredProductEmails = async (order, items, qrCode) => {
+    try {
+        await sendProductOrderConfirmation({
+            customerName: order.customer_name,
+            customerEmail: order.customer_email,
+            orderItems: items,
+            totalAmount: order.total_amount,
+            qrCode,
+        });
+    } catch (emailError) {
+        console.error('Error enviando email de confirmación del pedido:', emailError);
+    }
+
+    try {
+        await sendProductOrderAlert({
+            customerName: order.customer_name,
+            customerEmail: order.customer_email,
+            customerPhone: order.customer_phone,
+            customerAddress: order.customer_address,
+            orderItems: items,
+            subtotal: order.subtotal,
+            ivaAmount: order.iva_amount,
+            shippingCost: order.shipping_cost,
+            totalAmount: order.total_amount,
+            qrCode,
+            orderId: String(order.id),
+        });
+    } catch (alertError) {
+        console.error('Error enviando alerta del pedido:', alertError);
+    }
+};
+
+const confirmStoredProductOrder = async (orderId, paymentIntentId) => {
+    const rows = await queryDb('SELECT * FROM product_orders WHERE id = ?', [orderId]);
+    if (!rows.length) {
+        throw new Error(`Pedido ${orderId} no encontrado`);
+    }
+
+    const order = rows[0];
+    if (order.status !== 'pending') {
+        return;
+    }
+
+    const qrCode = uuidv4();
+    const updateResult = await queryDb(
+        `UPDATE product_orders
+         SET status = 'paid', stripe_payment_id = ?, qr_code = ?, updated_at = NOW()
+         WHERE id = ? AND status = 'pending'`,
+        [paymentIntentId, qrCode, orderId]
+    );
+
+    if (!updateResult.affectedRows) {
+        return;
+    }
+
+    const items = parseStoredOrderItems(order.order_items);
+    await decrementProductStock(items);
+    await sendStoredProductEmails(order, items, qrCode);
+};
+
 const resolveServiceName = (serviceType, serviceId, fallbackName) => {
     const fallback = (fallbackName || '').trim();
     if (fallback && !/^\d+$/.test(fallback)) {
@@ -408,13 +508,16 @@ const paymentsController = {
             customerName,
             customerEmail,
             customerPhone,
-            customerAddress,
-            subtotal,
-            ivaAmount,
-            shippingCost,
-            totalAmount,
             orderItems
         } = req.body;
+        const customerAddress = 'Recogida en el centro';
+        const shippingCost = 0;
+        const ivaAmount = 0;
+        const subtotal = (orderItems || []).reduce(
+            (sum, item) => sum + (Number(item.price) * Number(item.quantity)),
+            0
+        );
+        const totalAmount = subtotal;
 
         console.log('🔧 Creando pedido de productos:', {
             customerName,
@@ -458,6 +561,7 @@ const paymentsController = {
                 }
 
                 console.log('✅ Pedido de prueba guardado exitosamente');
+                await decrementProductStock(orderItems);
 
                 // Enviar email de confirmación
                 try {
@@ -510,64 +614,58 @@ const paymentsController = {
             return;
         }
 
-        try {
-            console.log('🔧 Creando sesión de Stripe para productos');
+        const storedItems = compactOrderItems(orderItems);
+        const pendingPaymentId = `pending_${uuidv4()}`;
+        let orderId;
 
-            // Crear sesión de pago con Stripe
-            const session = await stripe.checkout.sessions.create({
-                payment_method_types: ['card'],
-                line_items: [
-                    // Productos
-                    ...orderItems.map(item => ({
-                        price_data: {
-                            currency: 'eur',
-                            product_data: {
-                                name: item.name,
-                                description: `Cantidad: ${item.quantity}`,
-                            },
-                            unit_amount: Math.round(item.price * 100), // Stripe usa centavos
-                        },
-                        quantity: item.quantity,
-                    })),
-                    // IVA como línea separada
-                    {
-                        price_data: {
-                            currency: 'eur',
-                            product_data: {
-                                name: 'IVA (21%)',
-                                description: 'Impuesto sobre el Valor Añadido',
-                            },
-                            unit_amount: Math.round(ivaAmount * 100),
-                        },
-                        quantity: 1,
-                    },
-                    // Costo de envío como línea separada
-                    {
-                        price_data: {
-                            currency: 'eur',
-                            product_data: {
-                                name: 'Costo de Envío',
-                                description: shippingCost === 3 ? 'Envío dentro de Sevilla' : 'Envío fuera de Sevilla',
-                            },
-                            unit_amount: Math.round(shippingCost * 100),
-                        },
-                        quantity: 1,
-                    }
-                ],
-                mode: 'payment',
-                success_url: getCheckoutRedirectUrl('/payment-success?session_id={CHECKOUT_SESSION_ID}'),
-                cancel_url: getCheckoutRedirectUrl('/payment-cancelled'),
-                metadata: {
+        try {
+            const insertResult = await queryDb(
+                `INSERT INTO product_orders
+                 (customer_name, customer_email, customer_phone, customer_address,
+                  subtotal, iva_amount, shipping_cost, total_amount, stripe_payment_id, qr_code, status, order_items)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+                [
                     customerName,
                     customerEmail,
                     customerPhone,
                     customerAddress,
-                    subtotal: subtotal.toString(),
-                    ivaAmount: ivaAmount.toString(),
-                    shippingCost: shippingCost.toString(),
-                    totalAmount: totalAmount.toString(),
+                    subtotal,
+                    ivaAmount,
+                    shippingCost,
+                    totalAmount,
+                    pendingPaymentId,
+                    pendingPaymentId,
+                    JSON.stringify(storedItems),
+                ]
+            );
+            orderId = insertResult.insertId;
+        } catch (insertError) {
+            console.error('Error guardando el pedido pendiente:', insertError);
+            return res.status(500).json({ error: 'No se pudo preparar el pedido' });
+        }
+
+        try {
+            console.log('🔧 Creando sesión de Stripe para productos');
+
+            const session = await stripe.checkout.sessions.create({
+                payment_method_types: ['card'],
+                line_items: storedItems.map(item => ({
+                    price_data: {
+                        currency: 'eur',
+                        product_data: {
+                            name: item.name,
+                            description: `Cantidad: ${item.quantity}`,
+                        },
+                        unit_amount: Math.round(item.price * 100),
+                    },
+                    quantity: item.quantity,
+                })),
+                mode: 'payment',
+                success_url: getCheckoutRedirectUrl('/payment-success?session_id={CHECKOUT_SESSION_ID}'),
+                cancel_url: getCheckoutRedirectUrl('/payment-cancelled'),
+                metadata: {
                     orderType: 'product',
-                    orderItems: JSON.stringify(orderItems)
+                    orderId: String(orderId),
                 }
             });
 
@@ -580,7 +678,12 @@ const paymentsController = {
             res.json({ sessionId: session.id });
         } catch (error) {
             console.error('Error creating product order session:', error);
-            res.status(500).json({ error: 'Error creating order session: ' + error.message });
+            try {
+                await queryDb('DELETE FROM product_orders WHERE id = ? AND status = ?', [orderId, 'pending']);
+            } catch (cleanupError) {
+                console.error('Error eliminando pedido pendiente:', cleanupError);
+            }
+            res.status(500).json({ error: 'No se pudo abrir el pago. Inténtalo de nuevo.' });
         }
     },
 
@@ -588,6 +691,7 @@ const paymentsController = {
     getProductOrders(req, res) {
         const query = `
             SELECT * FROM product_orders
+            WHERE status <> 'pending'
             ORDER BY created_at DESC
         `;
         pool.query(query, (err, results) => {
@@ -602,7 +706,7 @@ const paymentsController = {
         const { id } = req.params;
         const { status } = req.body;
     
-        const validStatuses = ['paid', 'shipped', 'delivered', 'cancelled'];
+        const validStatuses = ['paid', 'collected', 'cancelled', 'shipped', 'delivered'];
         
         if (!validStatuses.includes(status)) {
             return res.status(400).json({ error: 'Estado no válido' });
@@ -760,7 +864,14 @@ const paymentsController = {
             console.log('🔧 Metadata del pago:', metadata);
 
             // Verificar si es un pedido de productos
-            if (metadata.orderType === 'product') {
+            if (metadata.orderType === 'product' && metadata.orderId) {
+                try {
+                    await confirmStoredProductOrder(metadata.orderId, session.payment_intent);
+                } catch (confirmError) {
+                    console.error('❌ Error confirmando pedido de paquetes:', confirmError);
+                    return res.status(500).json({ error: 'Error saving order' });
+                }
+            } else if (metadata.orderType === 'product') {
                 const qrCode = uuidv4();
                 console.log('🔧 QR generado para producto:', qrCode);
 
@@ -800,6 +911,7 @@ const paymentsController = {
                     }
 
                     console.log('✅ Pedido de productos guardado exitosamente en DB');
+                    await decrementProductStock(metadata.orderItems);
 
                     // Enviar email de confirmación para productos
                     try {
@@ -1061,8 +1173,61 @@ const paymentsController = {
             }
 
             if (results.length === 0) {
-                console.log('❌ QR no válido:', qrCode);
-                return res.status(404).json({ error: 'QR no válido o ya utilizado' });
+                const orderQuery = `
+                    SELECT id, customer_name, customer_email, customer_phone,
+                           total_amount, status, order_items, qr_code
+                    FROM product_orders
+                    WHERE qr_code = ? AND status = 'paid'
+                `;
+
+                return pool.query(orderQuery, [qrCode], (orderErr, orders) => {
+                    if (orderErr) {
+                        console.error('Error validating package QR:', orderErr);
+                        return res.status(500).json({ error: 'Error validating QR' });
+                    }
+
+                    if (orders.length === 0) {
+                        console.log('❌ QR no válido:', qrCode);
+                        return res.status(404).json({ error: 'QR no válido o ya utilizado' });
+                    }
+
+                    const updateOrderQuery = `
+                        UPDATE product_orders
+                        SET status = 'collected', updated_at = NOW()
+                        WHERE qr_code = ? AND status = 'paid'
+                    `;
+
+                    pool.query(updateOrderQuery, [qrCode], (updateErr) => {
+                        if (updateErr) {
+                            console.error('Error updating package order status:', updateErr);
+                            return res.status(500).json({ error: 'Error validating QR' });
+                        }
+
+                        let items = orders[0].order_items;
+                        if (typeof items === 'string') {
+                            try {
+                                items = JSON.parse(items);
+                            } catch (parseError) {
+                                items = [];
+                            }
+                        }
+                        if (!Array.isArray(items)) {
+                            items = [];
+                        }
+
+                        console.log('✅ QR de paquete válido:', qrCode);
+                        res.json({
+                            valid: true,
+                            type: 'package',
+                            order: {
+                                ...orders[0],
+                                status: 'collected',
+                                order_items: items
+                            },
+                            message: 'QR válido - Pedido recogido'
+                        });
+                    });
+                });
             }
 
             console.log('✅ QR válido:', qrCode);

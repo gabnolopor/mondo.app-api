@@ -39,11 +39,11 @@ const ritualesController = {
 
     //funcion para registrar un ritual
     ritualFormSubmit(req, res) {
-        let { nombre, descripcion, precio, precioPareja, duracion } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, image_url } = req.body;
         
         // active se establece automáticamente como true
-        let comandoForm = "INSERT INTO rituales (nombre_ritual, descripcion_ritual, precio_ritual, precio_ritualPareja, duracion_ritual, active) VALUES (?, ?, ?, ?, ?, true)";
-        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion], (err, resultados) => {
+        let comandoForm = "INSERT INTO rituales (nombre_ritual, descripcion_ritual, precio_ritual, precio_ritualPareja, duracion_ritual, active, image_url) VALUES (?, ?, ?, ?, ?, true, ?)";
+        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion, image_url || null], (err, resultados) => {
             if (err) {
                 console.error('Error creating ritual:', err);
                 return res.status(500).json({ error: err.message });
@@ -59,11 +59,15 @@ const ritualesController = {
     //funcion para actualizar un ritual
     updateRitual(req, res) {
         let { id } = req.params;
-        let { nombre, descripcion, precio, precioPareja, duracion } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, image_url } = req.body;
         
-        // active se mantiene como true automáticamente
-        let comandoUpdate = "UPDATE rituales SET nombre_ritual = ?, descripcion_ritual = ?, precio_ritual = ?, precio_ritualPareja = ?, duracion_ritual = ?, active = true WHERE id_ritual = ?";
-        pool.query(comandoUpdate, [nombre, descripcion, precio, precioPareja, duracion, id], (err, resultados) => {
+        let comandoUpdate = image_url
+            ? "UPDATE rituales SET nombre_ritual = ?, descripcion_ritual = ?, precio_ritual = ?, precio_ritualPareja = ?, duracion_ritual = ?, active = true, image_url = ? WHERE id_ritual = ?"
+            : "UPDATE rituales SET nombre_ritual = ?, descripcion_ritual = ?, precio_ritual = ?, precio_ritualPareja = ?, duracion_ritual = ?, active = true WHERE id_ritual = ?";
+        const params = [nombre, descripcion, precio, precioPareja, duracion];
+        if (image_url) params.push(image_url);
+        params.push(id);
+        pool.query(comandoUpdate, params, (err, resultados) => {
             if (err) {
                 console.error('Error updating ritual:', err);
                 return res.status(500).json({ error: err.message });

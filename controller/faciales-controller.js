@@ -29,11 +29,11 @@ const facialesController = {
 
     // Function to submit a facial form
     facialFormSubmit(req, res) {
-        let { nombre, descripcion, precio, precioPareja, duracion } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, image_url } = req.body;
         
         // active se establece automáticamente como true
-        let comandoForm = "INSERT INTO ritual_facial (nombre_ritualFacial, descripcion_ritualFacial, precio_ritualFacial, precio_ritualFacialPareja, duracion_ritualFacial, active) VALUES (?, ?, ?, ?, ?, true)";
-        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion], (err, resultados) => {
+        let comandoForm = "INSERT INTO ritual_facial (nombre_ritualFacial, descripcion_ritualFacial, precio_ritualFacial, precio_ritualFacialPareja, duracion_ritualFacial, active, image_url) VALUES (?, ?, ?, ?, ?, true, ?)";
+        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion, image_url || null], (err, resultados) => {
             if (err) {
                 console.error('Error creating facial:', err);
                 return res.status(500).json({ error: err.message });
@@ -49,11 +49,15 @@ const facialesController = {
     //funcion para actualizar un facial
     updateFacial(req, res) {
         let { id } = req.params;
-        let { nombre, descripcion, precio, precioPareja, duracion } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, image_url } = req.body;
         
-        // active se mantiene como true automáticamente
-        let comandoUpdate = "UPDATE ritual_facial SET nombre_ritualFacial = ?, descripcion_ritualFacial = ?, precio_ritualFacial = ?, precio_ritualFacialPareja = ?, duracion_ritualFacial = ?, active = true WHERE id_ritualFacial = ?";
-        pool.query(comandoUpdate, [nombre, descripcion, precio, precioPareja, duracion, id], (err, resultados) => {
+        let comandoUpdate = image_url
+            ? "UPDATE ritual_facial SET nombre_ritualFacial = ?, descripcion_ritualFacial = ?, precio_ritualFacial = ?, precio_ritualFacialPareja = ?, duracion_ritualFacial = ?, active = true, image_url = ? WHERE id_ritualFacial = ?"
+            : "UPDATE ritual_facial SET nombre_ritualFacial = ?, descripcion_ritualFacial = ?, precio_ritualFacial = ?, precio_ritualFacialPareja = ?, duracion_ritualFacial = ?, active = true WHERE id_ritualFacial = ?";
+        const params = [nombre, descripcion, precio, precioPareja, duracion];
+        if (image_url) params.push(image_url);
+        params.push(id);
+        pool.query(comandoUpdate, params, (err, resultados) => {
             if (err) {
                 console.error('Error updating facial:', err);
                 return res.status(500).json({ error: err.message });

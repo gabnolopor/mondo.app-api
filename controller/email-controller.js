@@ -420,15 +420,30 @@ const generateEmailHTML = async (bookingData, qrCode) => {
 };
 
 // Función para generar el HTML del email de productos
-const generateProductOrderHTML = (orderData) => {
+const generateProductOrderHTML = async (orderData) => {
   const { customerName, orderItems, totalAmount, qrCode } = orderData;
+
+  let qrImageData = "";
+  try {
+    qrImageData = await QRcode.toDataURL(qrCode, {
+      width: 200,
+      margin: 2,
+      color: {
+        dark: "#B898B0",
+        light: "#FFFFFF",
+      },
+    });
+  } catch (error) {
+    console.error("Error generating QR code:", error);
+    qrImageData = "";
+  }
 
   const itemsHTML = orderItems
     .map(
       (item) => `
         <div class="detail-row">
             <span class="detail-label">${item.name}</span>
-            <span class="detail-value">${item.quantity} x €${item.price} + IVA (21%) = €${totalAmount}</span>
+            <span class="detail-value">${item.quantity} x €${Number(item.price).toFixed(2)}</span>
         </div>
     `
     )
@@ -541,22 +556,33 @@ const generateProductOrderHTML = (orderData) => {
                 </div>
 
                 <p>Hola <strong>${customerName}</strong>,</p>
-                <p>Tu pedido ha sido procesado exitosamente. Aquí tienes los detalles:</p>
+                <p>Tu pedido ha sido confirmado y pagado. El importe es el precio final del paquete.</p>
 
                 <div class="order-details">
-                    <h3>📦 Productos del Pedido:</h3>
+                    <h3>Paquetes del pedido:</h3>
                     ${itemsHTML}
                 </div>
 
                 <div class="total-section">
-                    <h3>💰 Total del Pedido:</h3>
+                    <h3>Total del pedido:</h3>
                     <div class="total-amount">€${totalAmount}</div>
                 </div>
 
-                <div class="qr-section">
-                    <h3>🔍 Código de Seguimiento:</h3>
-                    <div class="qr-code">${qrCode}</div>
-                    <p><small>Guarda este código para consultar el estado de tu pedido</small></p>
+                <div style="text-align:center;margin:30px 0;padding:20px;background-color:#fff3cd;border-radius:8px;border:2px solid #ffc107;">
+                    <h3>Tu código QR</h3>
+                    <p>Presenta este código en el centro para recoger tu pedido:</p>
+                    ${
+                      qrImageData
+                        ? `<div style="margin:20px 0;padding:20px;background-color:white;border-radius:10px;"><img src="${qrImageData}" alt="Código QR" style="max-width:200px;height:auto;" /></div>`
+                        : `<div style="font-family:monospace;font-size:1.2em;background:#f8f9fa;padding:15px;border-radius:5px;word-break:break-all;">${qrCode}</div>`
+                    }
+                    <p><strong>Importante:</strong> este código es único y solo se puede canjear una vez.</p>
+                </div>
+
+                <div class="contact-info">
+                    <h3>Recogida en el centro</h3>
+                    <p>Doctor Caro Romero 7</p>
+                    <p>Enseña el QR del email para que podamos escanearlo.</p>
                 </div>
 
                 <div class="contact-info">
@@ -583,14 +609,9 @@ const generateProductOrderAlertHTML = (orderData) => {
     customerName, 
     customerEmail, 
     customerPhone, 
-    customerAddress, 
     orderItems, 
     subtotal, 
-    ivaAmount, 
-    shippingCost, 
-    totalAmount, 
-    qrCode, 
-    orderId 
+    totalAmount
   } = orderData;
 
   const itemsHTML = orderItems
@@ -615,7 +636,7 @@ const generateProductOrderAlertHTML = (orderData) => {
         <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>Nuevo Pedido de Productos - MONDO</title>
+            <title>Nuevo pedido de paquetes - MONDO</title>
             <style>
                 ${getInternalEmailStyles()}
                 .alert-badge {
@@ -684,7 +705,7 @@ const generateProductOrderAlertHTML = (orderData) => {
             <div class="container">
                 <div class="header">
                     <div class="logo">MONDO</div>
-                    <h2>🛒 Nuevo Pedido de Productos</h2>
+                    <h2>Nuevo pedido de paquetes</h2>
                     <div class="alert-badge">✅ PAGADO</div>
                 </div>
 
@@ -703,17 +724,17 @@ const generateProductOrderAlertHTML = (orderData) => {
                         <span class="detail-value">${customerPhone}</span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Dirección:</span>
-                        <span class="detail-value">${customerAddress}</span>
+                        <span class="detail-label">Entrega:</span>
+                        <span class="detail-value">Recogida en el centro</span>
                     </div>
                 </div>
 
                 <div class="products-section">
-                    <h3>📦 Productos del Pedido</h3>
+                    <h3>Paquetes del pedido</h3>
                     <table class="products-table">
                         <thead>
                             <tr>
-                                <th>Producto</th>
+                                <th>Paquete</th>
                                 <th style="text-align: right;">Precio</th>
                             </tr>
                         </thead>
@@ -729,24 +750,10 @@ const generateProductOrderAlertHTML = (orderData) => {
                         <span class="detail-label">Subtotal:</span>
                         <span class="detail-value">€${parseFloat(subtotal).toFixed(2)}</span>
                     </div>
-                    <div class="detail-row">
-                        <span class="detail-label">IVA (21%):</span>
-                        <span class="detail-value">€${parseFloat(ivaAmount).toFixed(2)}</span>
-                    </div>
-                    <div class="detail-row">
-                        <span class="detail-label">Envío:</span>
-                        <span class="detail-value">€${parseFloat(shippingCost).toFixed(2)}</span>
-                    </div>
                     <div class="detail-row" style="border-bottom: none; font-weight: bold;">
                         <span class="detail-label">Total:</span>
                         <span class="detail-value total-amount">€${parseFloat(totalAmount).toFixed(2)}</span>
                     </div>
-                </div>
-
-                <div class="qr-section">
-                    <h3>🔍 Código de Seguimiento</h3>
-                    <div class="qr-code">${qrCode}</div>
-                    <p><small>ID del Pedido: #${orderId}</small></p>
                 </div>
 
                 <div class="contact-info">
@@ -783,7 +790,7 @@ const sendProductOrderAlert = async (orderData) => {
     const mailOptions = {
       from: `"MONDO" <${process.env.EMAIL_USER}>`,
       to: "vpp.mondo@gmail.com",
-      subject: `🛒 Nuevo Pedido de Productos - ${orderData.customerName}`,
+      subject: `Nuevo pedido de paquetes - ${orderData.customerName}`,
       html: generateProductOrderAlertHTML(orderData),
     };
 
@@ -1119,8 +1126,8 @@ const sendProductOrderConfirmation = async (orderData) => {
     const mailOptions = {
       from: `"MONDO" <${process.env.EMAIL_USER}>`,
       to: orderData.customerEmail,
-      subject: `✅ Confirmación de Pedido - MONDO`,
-      html: generateProductOrderHTML(orderData),
+      subject: `Confirmación de pedido - MONDO`,
+      html: await generateProductOrderHTML(orderData),
     };
 
     console.log("📧 Enviando email de producto con opciones:", {

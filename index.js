@@ -26,6 +26,8 @@ const qrRouter = require("./routes/qr-router");
 const paymentsRouter = require("./routes/payments-router");
 const productsRouter = require("./routes/products-router");
 const emailRouter = require("./routes/email-router");
+const mediaRouter = require("./routes/media-router");
+const { ensureImageUrlColumns } = require("./utils/ensureImageUrl");
 const app = express();
 
 const allowedOrigins = ['https://mondo.com.es','https://www.mondo.com.es', 'http://localhost:5173'];
@@ -77,6 +79,7 @@ app.use("/qr", qrRouter);
 app.use("/payments", paymentsRouter);
 app.use("/products", productsRouter);
 app.use("/email", emailRouter);
+app.use("/media", mediaRouter);
 //configuracion de puerto
 let puerto = process.env.PORT || 3000;
 
@@ -146,6 +149,8 @@ app.use('*', (req, res) => {
     res.status(404).json({ error: 'Route not found' });
 });
 
-app.listen(puerto, () => {
-    logger.info("Servidor Levantado");
+ensureImageUrlColumns(() => {
+    app.listen(puerto, () => {
+        logger.info("Servidor Levantado");
+    });
 });

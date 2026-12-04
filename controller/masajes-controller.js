@@ -29,11 +29,11 @@ const masajesController = {
 
     //funcion para registrar un masaje
     masajeFormSubmit(req, res) {
-        let { nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo, image_url } = req.body;
         
         // active se establece automáticamente como true
-        let comandoForm = "INSERT INTO masajes (nombre_masaje, descripcion_masaje, precio_masaje, precio_masajePareja, duracion_masaje, precio_masajeLargo, precio_masajeLargoPareja, duracion_masajeLargo, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, true)";
-        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo], (err, resultados) => {
+        let comandoForm = "INSERT INTO masajes (nombre_masaje, descripcion_masaje, precio_masaje, precio_masajePareja, duracion_masaje, precio_masajeLargo, precio_masajeLargoPareja, duracion_masajeLargo, active, image_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, true, ?)";
+        pool.query(comandoForm, [nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo, image_url || null], (err, resultados) => {
             if (err) {
                 console.error('Error creating masaje:', err);
                 return res.status(500).json({ error: err.message });
@@ -49,11 +49,16 @@ const masajesController = {
     //funcion para actualizar un masaje
     updateMasaje(req, res) {
         let { id } = req.params;
-        let { nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo } = req.body;
+        let { nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo, image_url } = req.body;
         
-        // active se mantiene como true automáticamente
-        let comandoUpdate = "UPDATE masajes SET nombre_masaje = ?, descripcion_masaje = ?, precio_masaje = ?, precio_masajePareja = ?, duracion_masaje = ?, precio_masajeLargo = ?, precio_masajeLargoPareja = ?, duracion_masajeLargo = ?, active = true WHERE id_masaje = ?";
-        pool.query(comandoUpdate, [nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo, id], (err, resultados) => {
+        // La foto local se conserva si no llega una URL nueva.
+        let comandoUpdate = image_url
+            ? "UPDATE masajes SET nombre_masaje = ?, descripcion_masaje = ?, precio_masaje = ?, precio_masajePareja = ?, duracion_masaje = ?, precio_masajeLargo = ?, precio_masajeLargoPareja = ?, duracion_masajeLargo = ?, active = true, image_url = ? WHERE id_masaje = ?"
+            : "UPDATE masajes SET nombre_masaje = ?, descripcion_masaje = ?, precio_masaje = ?, precio_masajePareja = ?, duracion_masaje = ?, precio_masajeLargo = ?, precio_masajeLargoPareja = ?, duracion_masajeLargo = ?, active = true WHERE id_masaje = ?";
+        const params = [nombre, descripcion, precio, precioPareja, duracion, precioLargo, precioLargoPareja, duracionLargo];
+        if (image_url) params.push(image_url);
+        params.push(id);
+        pool.query(comandoUpdate, params, (err, resultados) => {
             if (err) {
                 console.error('Error updating masaje:', err);
                 return res.status(500).json({ error: err.message });
